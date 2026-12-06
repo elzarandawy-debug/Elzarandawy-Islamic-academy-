@@ -74,14 +74,14 @@ function readToken_(t) {
     },
     email(v) { v = U.str(v, { max: 200, name: 'Email', required: true }).toLowerCase(); if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) throw bad('Please enter a valid email address'); return v; },
     oneOf(v, list, name = 'Value') { if (!list.includes(v)) throw bad(`${name} must be one of: ${list.join(', ')}`); return v; },
-    publicUser: (u) => u && ({ id: u.id, email: u.email, fullName: u.full_name, regNumber: u.reg_number, role: u.role, status: u.status, phone: u.phone, country: u.country, language: u.language, createdAt: u.created_at, fullNameAr: u.name_ar || '', emailVerified: !!u.email_verified, firebase: !!u.fb_uid }),
+    publicUser: (u) => u && ({ id: u.id, email: u.email, fullName: u.full_name, regNumber: u.reg_number, role: u.role, status: u.status, phone: u.phone, country: u.country, language: u.language, createdAt: u.created_at, fullNameAr: u.name_ar || '', emailVerified: !!u.email_verified, firebase: !!u.fb_uid, staffRole: u.staff_role || '', perms: (u.role === 'ADMIN' || u.role === 'SUPER_ADMIN') ? permsOf_(u) : [] }),
     finalPrice: (c) => (c.type === 'PAID' ? Math.max(0, Math.round(c.price * (1 - (c.discount_pct || 0) / 100) * 100) / 100) : 0),
     gradeLabel: (p) => (p === null || p === undefined ? null : p >= 85 ? 'Distinction' : p >= 70 ? 'Merit' : 'Pass'),
   };
   const CURRENCIES = ['NGN', 'USD', 'GHS', 'GBP', 'EUR', 'SAR', 'AED'];
 
   // ---------- storage (Netlify Blobs) ----------
-  var TABLES = ['users', 'courses', 'modules', 'lessons', 'enrollments', 'progress', 'exams', 'questions', 'attempts', 'payments', 'donations', 'certificates', 'messages'];
+  var TABLES = ['users', 'courses', 'modules', 'lessons', 'enrollments', 'progress', 'exams', 'questions', 'attempts', 'payments', 'donations', 'certificates', 'messages', 'departments', 'programmes', 'overrides', 'applications', 'notifications', 'audit', 'testimonials', 'transcripts'];
   var db = null, loadedSig = '', pendingFiles = [], preloaded = {};
   var D0 = function () { var d = { seq: {}, counters: {}, settings: {} }; TABLES.forEach(function (t) { d[t] = []; d.seq[t] = 0; }); return d; };
   const store = () => getStore({ name: 'academy', consistency: 'strong' });
@@ -91,8 +91,8 @@ function readToken_(t) {
   }
   async function loadDb() {
     var raw = await store().get('db', { type: 'json' }); pendingFiles = []; preloaded = {};
-    if (raw) { db = raw; TABLES.forEach(function (t) { db[t] = db[t] || []; db.seq[t] = db.seq[t] || 0; }); loadedSig = JSON.stringify(db); }
-    else { db = D0(); seed(); await store().setJSON('db', db); loadedSig = JSON.stringify(db); }
+    if (raw) { db = raw; TABLES.forEach(function (t) { db[t] = db[t] || []; db.seq[t] = db.seq[t] || 0; }); loadedSig = JSON.stringify(db); seedAcademy_(); }
+    else { db = D0(); seed(); seedAcademy_(); await store().setJSON('db', db); loadedSig = JSON.stringify(db); }
   }
   async function saveDb() {
     for (const f of pendingFiles) await store().set((f.pub ? 'pub/' : 'priv/') + f.id, f.bytes, { metadata: { mime: f.mime } });
@@ -125,6 +125,93 @@ function readToken_(t) {
 
   function delLesson(id) { rm('progress', (p) => p.lesson_id === id); rm('lessons', (l) => l.id === id); }
   function delExam(id) { rm('questions', (q) => q.exam_id === id); rm('attempts', (a) => a.exam_id === id); rm('exams', (e) => e.id === id); }
+  function delModule(id) { filt('lessons', (l) => l.module_id === id).forEach((l) => delLesson(l.id)); db.exams.forEach((e) => { if (e.module_id === id) e.module_id = null; }); rm('modules', (m) => m.id === id); }
+  function delCourse(id) {
+    filt('modules', (m) => m.course_id === id).forEach((m) => delModule(m.id));
+    filt('exams', (e) => e.course_id === id).forEach((e) => delExam(e.id));
+    rm('enrollments', (e) => e.course_id === id); rm('payments', (p) => p.course_id === id); rm('certificates', (c) => c.course_id === id); rm('courses', (c) => c.id === id);
+  }
+  function delUser(id) {
+    rm('enrollments', (e) => e.user_id === id); rm('progress', (e) => e.user_id === id); rm('attempts', (e) => e.user_id === id);
+    rm('payments', (e) => e.user_id === id); rm('certificates', (e) => e.user_id === id); rm('users', (u) => u.id === id);
+  }
+
+  // ---------- settings ----------
+  const DEFAULT_SETTINGS = {
+    siteName: 'Elzarandawy Islamic Academy', siteNameAr: 'أكاديمية الظرنداي الإسلامية',
+    tagline: 'Seeking knowledge, illuminating minds', taglineAr: 'الحث عن العلم، وإضاءة العقول',
+    logo: '/img/logo.png', seal: '/img/seal.png', signature: '', founderPhoto: '/img/founder.jpg',
+    founderName: 'Shaykh Ali Shehu Zaranda', founderTitle: 'Founder & Director, Elzarandawy Islamic Academy',
+    founderBio: 'Shaykh Ali Shehu Zaranda is the founder of Elzarandawy Islamic Academy, established to make authentic Islamic knowledge, Quranic studies and the Arabic language accessible to sincere students everywhere, in a structured and affordable way.',
+    email: 'elzarandawy@gmail.com', phone: '+2349135610001', whatsapp: '2349135610001',
+    social: { facebook: 'https://www.facebook.com/profile.php?id=61572532125321', youtube: '', telegram: '', tiktok: 'https://www.tiktok.com/@elzarandawy' },
+    announcement: 'Welcome! Register free, join a course and start learning today.',
+    maintenance: { on: false, message: 'The academy is temporarily undergoing scheduled upgrades. Please check back shortly.' },
+    defaultVideoUrl: 'https://www.facebook.com/share/v/19fxULSncQ/', defaultCurrency: 'NGN',
+    bank: { provider: 'OPay', accountNumber: '09135610001', accountName: 'ELZARANDAWY ACADEMY', international: 'International students: contact elzarandawy@gmail.com or WhatsApp +2349135610001 for payment options.' },
+    donation: { title: 'Support the Academy', message: 'Your sadaqah supports free courses, scholarships for needy students and the running costs of the academy. May Allah reward you abundantly.', presets: [1000, 2000, 5000, 10000, 20000, 50000] },
+    cert: { signatoryName: 'Shaykh Ali Shehu Zaranda', signatoryTitle: 'Founder & Director', language: 'English', extraLogos: [], autoIssue: false },
+    registrationFee: 0, registrationCurrency: 'NGN', certFee: 0, certCurrency: 'NGN', admissionAutoApprove: true, certRequireApproval: false,
+    categories: ['Arabic Language', 'Quran & Tajweed', 'Islamic Studies', 'Hadith Studies', 'Fiqh', 'Aqeedah'],
+  };
+  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+  function getSettings() {
+    const out = cp(DEFAULT_SETTINGS);
+    for (const [k, v] of Object.entries(db.settings)) { if (isObj(v) && isObj(out[k])) out[k] = { ...out[k], ...v }; else out[k] = v; }
+    return out;
+  }
+  const setSetting = (k, v) => { db.settings[k] = v; };
+  const DEFAULT_IMG = { logo: DEFAULT_SETTINGS.logo, seal: DEFAULT_SETTINGS.seal, signature: '', founderPhoto: DEFAULT_SETTINGS.founderPhoto };
+  function publicSettings(s) {
+    return {
+      siteName: s.siteName, siteNameAr: s.siteNameAr, tagline: s.tagline, taglineAr: s.taglineAr, logo: s.logo, seal: s.seal, signature: s.signature,
+      founder: { name: s.founderName, title: s.founderTitle, bio: s.founderBio, photo: s.founderPhoto }, seo: { verify: s.seoVerify || '', adsense: s.adsensePub || '' }, story: s.story || '', fees: { registration: Number(s.registrationFee) || 0, registrationCurrency: s.registrationCurrency || 'NGN', cert: Number(s.certFee) || 0, certCurrency: s.certCurrency || 'NGN' }, pages: { mission: s.mission || '', vision: s.vision || '', scholarshipInfo: s.scholarshipInfo || '', admissionInfo: s.admissionInfo || '', faqText: s.faqText || '' }, teachers: Array.isArray(s.teachers) ? s.teachers : [],
+      email: s.email, phone: s.phone, whatsapp: s.whatsapp, social: s.social, announcement: s.announcement, maintenance: s.maintenance,
+      defaultVideoUrl: s.defaultVideoUrl, defaultCurrency: s.defaultCurrency, bank: s.bank, donation: s.donation, categories: s.categories,
+      cert: { signatoryName: s.cert.signatoryName, signatoryTitle: s.cert.signatoryTitle, signatoryTitleAr: s.cert.signatoryTitleAr || '', tagline: s.cert.tagline || '', stampText: s.cert.stampText || '', partners: s.cert.partners || [], language: s.cert.language, extraLogos: s.cert.extraLogos },
+    };
+  }
+
+  // ---------- academic structure: departments, programmes, levels ----------
+  const DEPT_STATUS = ['PROPOSED', 'ACTIVE', 'INACTIVE', 'ARCHIVED'];
+  const PROPOSED_DEPTS = [['Arabic Language Studies', 'دراسات اللغة العربية'], ['Islamic Studies', 'الدراسات الإسلامية'], ["Qur'an Studies", 'علوم القرآن'], ['Hadith Studies', 'علوم الحديث'], ['Fiqh and Islamic Jurisprudence', 'الفقه الإسلامي'], ['Islamic History and Civilization', 'التاريخ والحضارة الإسلامية'], ['Arabic Language and Literature', 'اللغة العربية وآدابها']];
+  function seedAcademy_() { if (db.departments.length) return; PROPOSED_DEPTS.forEach(function (d, i) { ins('departments', { name: d[0], name_ar: d[1], description: '', status: 'PROPOSED', is_public: 0, accepting: 0, position: i, created_at: nowIso() }); }); }
+  const levelOf_ = (co) => Number(co.level) || 0;
+  function prereqOf_(co) {
+    if (!co.programme_id) return null; if (co.prerequisite_id === 0) return null;
+    if (co.prerequisite_id) return find('courses', (x) => x.id === co.prerequisite_id) || null;
+    return filt('courses', (x) => x.programme_id === co.programme_id && x.published && x.id !== co.id && levelOf_(x) < levelOf_(co)).sort((a, b) => levelOf_(b) - levelOf_(a))[0] || null;
+  }
+  function courseCompleted_(uid, cid) {
+    if (find('overrides', (o) => o.user_id === uid && o.course_id === cid && o.kind === 'COMPLETE')) return true;
+    const ex = new Set(filt('exams', (e) => e.course_id === cid).map((e) => e.id));
+    return !!find('attempts', (a) => a.user_id === uid && ex.has(a.exam_id) && a.passed === 1);
+  }
+  function lockInfo_(u, co) {
+    if (!u || isStaff(u)) return null; const p = prereqOf_(co); if (!p) return null;
+    if (find('overrides', (o) => o.user_id === u.id && o.course_id === co.id && o.kind === 'UNLOCK')) return null;
+    return courseCompleted_(u.id, p.id) ? null : { id: p.id, title: p.title };
+  }
+  const needUnlocked_ = (u, co) => { const lk = lockInfo_(u, co); if (lk) throw new HttpError(403, 'This course is locked. Pass the exam of "' + lk.title + '" first.', { locked: true, requires: lk }); };
+  const deptPublic_ = (d) => d.status === 'ACTIVE' && d.is_public;
+  const progCard_ = (g) => ({ id: g.id, departmentId: g.department_id, code: g.code, name: g.name, nameAr: g.name_ar || '', description: g.description, accepting: !!g.accepting, courses: filt('courses', (c) => c.programme_id === g.id && c.published).length });
+  function academyPublic_() {
+    return filt('departments', deptPublic_).sort((a, b) => a.position - b.position).map((d) => ({ id: d.id, name: d.name, nameAr: d.name_ar || '', description: d.description, accepting: !!d.accepting, programmes: filt('programmes', (g) => g.department_id === d.id && g.active).sort((a, b) => a.position - b.position).map(progCard_) }));
+  }
+  function programmeProgress_(u, g) {
+    const cs = filt('courses', (c) => c.programme_id === g.id && c.published).sort((a, b) => levelOf_(a) - levelOf_(b) || a.id - b.id);
+    const levels = cs.map((c) => { const done = courseCompleted_(u.id, c.id), lk = lockInfo_(u, c), enr = isEnrolled(u.id, c.id); return { courseId: c.id, code: c.code || '', title: c.title, level: levelOf_(c), levelName: c.level_name || '', type: c.type, status: done ? 'COMPLETED' : lk ? 'LOCKED' : enr ? 'IN_PROGRESS' : 'AVAILABLE', requires: lk ? lk.title : null }; });
+    const doneN = levels.filter((l) => l.status === 'COMPLETED').length;
+    return { ...progCard_(g), departmentName: (find('departments', (d) => d.id === g.department_id) || {}).name || '', levels, percent: levels.length ? Math.round((doneN / levels.length) * 100) : 0 };
+  }
+
+  // ---------- seed ----------
+  function seed() {
+    ins('users', { email: 'elzarandawy@gmail.com', password_hash: hashPw(process.env.ADMIN_PASSWORD || 'Alishehu@723'), full_name: 'Shaykh Ali Shehu Zaranda', reg_number: null, role: 'SUPER_ADMIN', status: 'APPROVED', phone: '+2349135610001', country: 'Nigeria', language: 'English', token_version: 0, created_at: nowIso(), last_login_at: null });
+    const c = ins('courses', { title_ar: 'اللغة العربية للمبتدئين', title: 'Arabic for Beginners (Sample Course)', category: 'Arabic Language', type: 'FREE', price: 0, currency: 'NGN', discount_pct: 0, instructor: 'Shaykh Ali Shehu Zaranda', description: 'A sample course with a short exam. The admin can edit or delete it and create new courses.', image: '', published: 1, created_by: 1, created_at: nowIso(), updated_at: nowIso() });
+    const m1 = ins('modules', { course_id: c.id, title: 'Module 1: The Arabic Alphabet', description: 'Letters and sounds', position: 0 });
+    const m2 = ins('modules', { course_id: c.id, title: 'Module 2: First Words', description: '', position: 1 });
+    [[m1, 'Lesson 1: Introduction'], [m1, 'Lesson 2: Letters Alif to Thaa'], [xam_id === id); rm('attempts', (a) => a.exam_id === id); rm('exams', (e) => e.id === id); }
   function delModule(id) { filt('lessons', (l) => l.module_id === id).forEach((l) => delLesson(l.id)); db.exams.forEach((e) => { if (e.module_id === id) e.module_id = null; }); rm('modules', (m) => m.id === id); }
   function delCourse(id) {
     filt('modules', (m) => m.course_id === id).forEach((m) => delModule(m.id));
